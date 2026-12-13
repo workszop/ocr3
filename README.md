@@ -1,6 +1,6 @@
 # Document OCR (LightOnOCR-3 or OCRia-nano, in the browser)
 
-Drop a scan, photo or PDF and read it into Markdown, running entirely in your browser. Nothing is uploaded. Pick one of two readers:
+Drop a scan, photo or PDF (or press **Try an example** for a handwritten air waybill) and read it into Markdown, running entirely in your browser. Nothing is uploaded. Pick one of two readers in the top bar:
 
 - **LightOnOCR-3** (0.8B vision-language model) on the GPU through WebGPU.
 - **OCRia-nano** (32M-parameter detector, recognizers and layout model) on the CPU through WebAssembly.
@@ -18,10 +18,7 @@ Both downloads are cached by the browser afterwards.
 
 ## Loading LightOnOCR-3
 
-On first use the page offers two sources:
-
-- **Load from Hugging Face:** downloads the model from [andrzej/LightOnOCR_webGPU](https://huggingface.co/andrzej/LightOnOCR_webGPU). The choice is remembered.
-- **Choose model folder:** uses a local copy of the `LightOnOCR-3-0.8B-ONNX` folder.
+The page downloads the WebGPU build from [andrzej/LightOnOCR_webGPU](https://huggingface.co/andrzej/LightOnOCR_webGPU) on Hugging Face and keeps it in the browser's private storage (OPFS), so later visits load from disk.
 
 ## OCRia-nano
 
