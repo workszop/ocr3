@@ -131,6 +131,8 @@ svg.lucide { width: 18px; height: 18px; stroke-width: 2; flex: none; }
 /* ─── Page head ─── */
 .page-head { width: 100%; max-width: var(--shell); margin: 0 auto; padding: 22px var(--gutter) 24px; text-align: left; }
 .edu-lead { font-size: 1.15rem; line-height: 1.6; color: var(--ink-2); margin: 0; }
+:where(.edu) p.model-credit { margin: 6px 0 0; font-size: var(--caption); line-height: 1.5; color: var(--ink-3); }
+.model-credit a { color: var(--ink-2); }
 
 /* ─── Workspace band ─── */
 .workspace { flex: 1; min-height: 0; background: var(--paper-2); border-top: 1px solid var(--line); }
@@ -332,7 +334,8 @@ kbd { font-family: var(--font-mono); font-size: 12px; background: var(--paper-2)
 </header>
 
 <header class="page-head">
-  <p class="edu-lead">Drop in a scan, photo or PDF and LightOnOCR-3 reads it into Markdown – tables, formulas and all. The 0.8B model runs locally on this computer, so nothing leaves it.</p>
+  <p class="edu-lead">Drop in a scan, photo or PDF and pick a reader: LightOnOCR-3, a 0.8B vision-language model on the GPU, or OCRia-nano, a 32M-parameter detector and recognizer pipeline on the CPU. Both turn the page into Markdown and run locally on this computer, so nothing leaves it.</p>
+  <p class="model-credit">OCRia-nano by <a href="https://huggingface.co/llamaindex/OCRia-nano" target="_blank" rel="noopener">LlamaIndex</a>, run with <a href="https://github.com/run-llama/liteparse" target="_blank" rel="noopener">LiteParse</a>, used unchanged under the <a href="https://huggingface.co/llamaindex/OCRia-nano/blob/v1.5.0/LICENSE" target="_blank" rel="noopener">OCRia-nano Model License</a> (use restrictions in its Attachment A apply). LightOnOCR-3 by <a href="https://huggingface.co/lightonai" target="_blank" rel="noopener">LightOn</a>.</p>
 </header>
 
 <main class="workspace">
@@ -370,10 +373,17 @@ kbd { font-family: var(--font-mono); font-size: 12px; background: var(--paper-2)
       </div>
       <div class="card-foot">
         <div class="field">
+          <span class="label" id="engineLabel">Model</span>
+          <div class="edu-seg" role="radiogroup" aria-labelledby="engineLabel" id="engineSeg">
+            <button role="radio" data-engine="lighton" class="active" aria-checked="true" title="LightOnOCR-3 · 0.8B vision-language model on the GPU (WebGPU) · about 870 MB, downloaded once">LightOnOCR-3</button>
+            <button role="radio" data-engine="ocria" aria-checked="false" title="OCRia-nano 1.5 · 32M-parameter OCR and layout models on the CPU (WebAssembly) · about 78 MB, downloaded once">OCRia-nano</button>
+          </div>
+        </div>
+        <div class="field">
           <span class="label" id="modeLabel">Output</span>
           <div class="edu-seg" role="radiogroup" aria-labelledby="modeLabel" id="modeSeg">
             <button role="radio" data-mode="plain" class="active" aria-checked="true" title="Plain Markdown transcription">Text</button>
-            <button role="radio" data-mode="grounding" aria-checked="false" title="Every block gets a label and a box on the page; images are described, charts become tables">Text + layout</button>
+            <button role="radio" data-mode="grounding" aria-checked="false" title="Every block gets a label and a box on the page">Text + layout</button>
           </div>
         </div>
         <div class="field">
@@ -450,6 +460,56 @@ kbd { font-family: var(--font-mono); font-size: 12px; background: var(--paper-2)
   </div>
 </dialog>
 
+<script type="text/plain" id="ocriaWorker">
+// OCRia-nano worker: LiteParse (WebAssembly) with OCRia-nano-1.5 runs here, off the page's thread.
+// Every file it fetches (the wasm build and the model files) is kept in the Cache API, so a restart
+// after Stop, or the next visit, loads from disk. Progress is posted as each file arrives.
+let parser = null;
+
+function installCachedFetch(cacheName) {
+  const nativeFetch = self.fetch.bind(self);
+  let loaded = 0;
+  self.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : (input.url || String(input));
+    let cache = null;
+    try { cache = self.caches ? await caches.open(cacheName) : null; } catch { cache = null; }
+    let res = cache ? await cache.match(url) : null;
+    const fresh = !res;
+    if (fresh) res = await nativeFetch(input, init);
+    if (!res.ok) return res;
+    const init2 = { status: res.status, statusText: res.statusText, headers: res.headers };
+    const buf = await res.arrayBuffer();
+    if (fresh && cache) { try { await cache.put(url, new Response(buf.slice(0), init2)); } catch { /* not cached; fetched again next time */ } }
+    loaded += buf.byteLength;
+    postMessage({ type: 'progress', loaded });
+    return new Response(buf, init2);
+  };
+}
+
+self.onmessage = async (e) => {
+  const msg = e.data;
+  if (msg.type === 'load') {
+    try {
+      installCachedFetch(msg.cacheName);
+      const lib = await import(msg.libUrl);
+      await lib.default({ module_or_path: msg.wasmUrl });
+      const ocria = await lib.OcriaNano.fromUrl();
+      parser = lib.LiteParse.withOcriaNano({ ocrEnabled: true, outputFormat: 'markdown', extractBlocks: true, quiet: true }, ocria);
+      postMessage({ type: 'ready', layout: ocria.hasLayoutModel });
+    } catch (err) {
+      postMessage({ type: 'loadError', message: String(err?.message || err) });
+    }
+  } else if (msg.type === 'parse') {
+    try {
+      const r = await parser.parse(new Uint8Array(msg.bytes));
+      const p = r.pages[0] || {};
+      postMessage({ type: 'result', markdown: r.text || '', blocks: p.blocks || [], width: p.width || 0, height: p.height || 0 });
+    } catch (err) {
+      postMessage({ type: 'parseError', message: String(err?.message || err) });
+    }
+  }
+};
+</script>
 <script type="module">
   // Loaded as a module so the browser can import them; the classic script below waits for these.
   try {
@@ -486,10 +546,19 @@ const LABEL_TONE = {
   header: 'ink', footer: 'ink', page_number: 'ink', footnote: 'ink', caption: 'ink',
 };
 const LEGEND = [['blue', 'Text'], ['yellow', 'Title'], ['green', 'Table / chart'], ['grape', 'Image'], ['berry', 'Formula / code'], ['ink', 'Header / footer / caption']];
+const ENGINES = {
+  lighton: { name: 'LightOnOCR-3', device: 'WebGPU' },
+  ocria: { name: 'OCRia-nano', device: 'CPU' },
+};
+const ENGINE_KEY = 'ocr.engine';
+const savedEngine = (() => { try { return localStorage.getItem(ENGINE_KEY); } catch { return null; } })();
 
 // ─── State ───
 const App = {
-  model: { status: 'loading', device: null, error: null },   // loading | needfolder | ready | error
+  engineId: ENGINES[savedEngine] ? savedEngine : 'lighton',   // which reader runs: lighton | ocria
+  // Per reader: idle | loading | needfolder (LightOn only) | ready | error. App.model is the chosen reader's.
+  models: { lighton: { status: 'idle' }, ocria: { status: 'idle' } },
+  get model() { return this.models[this.engineId]; },
   modelSource: null,     // 'hub' or the FileSystemDirectoryHandle of the LightOnOCR folder
   modelDir: null,        // FileSystemDirectoryHandle when the model comes from a folder
   engine: null,          // { TX, processor, model } once loaded
@@ -516,7 +585,7 @@ const el = {
   pdfTile: $('pdfTile'), pdfName: $('pdfName'), pdfMeta: $('pdfMeta'),
   preview: $('preview'), pageFrame: $('pageFrame'), pageImg: $('pageImg'),
   pageNav: $('pageNav'), pageNavText: $('pageNavText'), prevPage: $('prevPage'), nextPage: $('nextPage'),
-  modeSeg: $('modeSeg'), qualitySeg: $('qualitySeg'), viewSeg: $('viewSeg'),
+  engineSeg: $('engineSeg'), modeSeg: $('modeSeg'), qualitySeg: $('qualitySeg'), viewSeg: $('viewSeg'),
   pagesField: $('pagesField'), pagesInput: $('pagesInput'),
   runBtn: $('runBtn'), stopBtn: $('stopBtn'),
   copyBtn: $('copyBtn'), downloadBtn: $('downloadBtn'),
@@ -561,6 +630,46 @@ function parseBlocks(text, streaming) {
 }
 
 const cleanText = (text) => text.replace(BOX_LINE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+
+// OCRia-nano gives layout blocks, not text with box tags. These turn its blocks into the same
+// "![label](x1,y1,x2,y2)" Markdown LightOnOCR-3 writes (0–1000 page grid), so one renderer serves both.
+const OCRIA_LABEL = {
+  heading: 'title', paragraph: 'text', list_item: 'list', table: 'table', grid_fallback: 'table',
+  figure: 'image', code: 'code', page_header: 'header', page_footer: 'footer', caption: 'caption', footnote: 'footnote', formula: 'formula',
+};
+
+function ocriaBlockMarkdown(b) {
+  const text = b.text || '';
+  switch (b.kind) {
+    case 'heading': return `${'#'.repeat(Math.min(6, Math.max(1, b.level || 1)))} ${text}`;
+    case 'list_item': return `${'  '.repeat(Math.max(0, (b.level || 1) - 1))}${b.ordered && /^\w+[.)]$/.test(b.marker || '') ? b.marker : b.ordered ? '1.' : '-'} ${text}`;
+    case 'table': {
+      const cell = (c) => (c?.text || '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
+      const rows = (b.rows || []).map((r) => r.map(cell));
+      const head = b.header?.length ? b.header.map(cell) : rows.shift() || [];
+      const n = Math.max(1, head.length, ...rows.map((r) => r.length));
+      const pad = (r) => [...r, ...Array(n - r.length).fill('')];
+      return [pad(head), Array(n).fill('---'), ...rows.map(pad)].map((r) => `| ${r.join(' | ')} |`).join('\n');
+    }
+    case 'code': case 'grid_fallback': return '```\n' + (b.lines || [text]).join('\n') + '\n```';
+    case 'figure': return 'Figure';
+    default: {
+      const body = text || (b.lines || []).join('\n');
+      return b.bold && body ? `**${body}**` : b.italic && body ? `*${body}*` : body;
+    }
+  }
+}
+
+function groundedMarkdown({ blocks, width, height }) {
+  const grid = (v, size) => Math.max(0, Math.min(1000, Math.round((v / size) * 1000)));
+  return blocks.filter((b) => b.kind !== 'rule').map((b) => {
+    const body = ocriaBlockMarkdown(b);
+    if (!b.bbox || !width || !height) return body;
+    const label = OCRIA_LABEL[b.kind] || b.kind.toLowerCase().replace(/[^a-z_]/g, '_');
+    const { x, y, width: w, height: h } = b.bbox;
+    return `![${label}](${grid(x, width)},${grid(y, height)},${grid(x + w, width)},${grid(y + h, height)})\n${body}`;
+  }).filter(Boolean).join('\n\n');
+}
 
 function exportMarkdown() {
   if (!App.job) return '';
@@ -618,11 +727,13 @@ function scrolledToBottom(node) { return node.scrollHeight - node.scrollTop - no
 
 // ─── Render ───
 function renderModel() {
-  const { status, device, error, progress } = App.model;
+  const { status, error, progress } = App.model;
+  const { name, device } = ENGINES[App.engineId];
   const map = {
-    loading: ['yellow', progress ? `Loading model · ${progress}%` : 'Loading model'],
-    ready: ['green', `Model ready · ${(device || 'webgpu').toUpperCase()}`],
-    error: ['red', 'Model failed'],
+    idle: ['yellow', name],
+    loading: ['yellow', progress ? `Loading ${name} · ${progress}%` : `Loading ${name}`],
+    ready: ['green', `${name} ready · ${device}`],
+    error: ['red', `${name} failed`],
     needfolder: ['yellow', 'Model folder needed'],
   };
   let [tone, text] = map[status];
@@ -631,6 +742,7 @@ function renderModel() {
   el.modelChipText.textContent = text;
   el.modelChip.title = error || '';
   el.body.dataset.model = status;
+  el.body.dataset.engine = App.engineId;
   el.loadBar.hidden = status !== 'loading';
   el.loadBar.setAttribute('aria-valuenow', String(progress || 0));
   el.loadFill.style.width = `${progress || 0}%`;
@@ -643,7 +755,7 @@ function renderControls() {
   el.stopBtn.hidden = !running;
   el.runBtn.hidden = running;
   el.clearBtn.hidden = !App.file || running;
-  [...el.modeSeg.querySelectorAll('button'), ...el.qualitySeg.querySelectorAll('button')].forEach((b) => { b.disabled = running; });
+  [...el.engineSeg.querySelectorAll('button'), ...el.modeSeg.querySelectorAll('button'), ...el.qualitySeg.querySelectorAll('button')].forEach((b) => { b.disabled = running; });
   el.pagesInput.disabled = running;
   el.pagesField.hidden = !App.isPdf;
   const hasText = !!App.job?.pages.some((p) => p?.text);
@@ -730,7 +842,7 @@ function renderPage(index) {
   sec.dataset.done = String(!!page.done);
   sec.querySelector('.pg-head').hidden = App.job.total < 2;
   sec.querySelector('.chip').textContent = `Page ${page.page}`;
-  sec.querySelector('.meta').textContent = page.done ? `${fmtNum(page.tokens)} tokens · ${page.seconds}s${page.truncated ? ' · truncated' : ''}` : '';
+  sec.querySelector('.meta').textContent = page.done ? `${page.tokens ? `${fmtNum(page.tokens)} tokens · ` : ''}${page.seconds}s${page.truncated ? ' · truncated' : ''}` : '';
   const content = sec.querySelector('.pg-content');
   const streaming = !page.done;
   page.blocks = parseBlocks(page.text, streaming);
@@ -879,7 +991,7 @@ let tickTimer = null;
 async function runOcr() {
   if (el.runBtn.disabled) return;
   revokePageImages(App.job);
-  App.job = { status: 'running', total: 0, pages: [], tokens: 0, startedAt: Date.now(), endedAt: null, error: null, mode: App.mode };
+  App.job = { status: 'running', total: 0, pages: [], tokens: 0, startedAt: Date.now(), endedAt: null, error: null, mode: App.mode, engine: App.engineId };
   App.previewIndex = 0;
   App.hotBlock = null;
   App.stopRequested = false;
@@ -900,7 +1012,14 @@ async function runOcr() {
       const blob = await canvasBlob(canvas);   // encoded once: used for the preview and the model
       const preview = URL.createObjectURL(blob);
       handleEvent({ type: 'page', index: i, page: indices[i], image: preview, width: canvas.width, height: canvas.height });
-      const r = await readCanvas(blob, i);
+      let r;
+      try {
+        r = App.job.engine === 'ocria' ? await readOcria(blob) : await readCanvas(blob, i);
+      } catch (err) {
+        if (!err.stopped) throw err;
+        dropPage(i);   // OCRia-nano was stopped mid-page: it has no partial text to keep
+        break;
+      }
       tokens += r.tokens;
       seconds += r.seconds;
       handleEvent({ type: 'pageDone', index: i, page: indices[i], text: r.text, tokens: r.tokens, seconds: r.seconds, truncated: r.truncated });
@@ -960,10 +1079,19 @@ function handleEvent(ev) {
   }
 }
 
+// Removes a page that was never read (and everything after it) from the job.
+function dropPage(index) {
+  const job = App.job;
+  job.pages.slice(index).forEach((p) => { if (p?.image) URL.revokeObjectURL(p.image); });
+  job.pages.length = index;
+  App.previewIndex = Math.min(App.previewIndex, Math.max(0, index - 1));
+}
+
 function stopOcr() {
   if (!isRunning()) return;
   App.stopRequested = true;
-  App.stopper?.interrupt();   // ends the page being generated at the next token
+  App.stopper?.interrupt();   // LightOnOCR-3: ends the page being generated at the next token
+  if (App.job.engine === 'ocria') stopOcria();
   toast('Stopping…');
 }
 
@@ -1013,21 +1141,52 @@ const libs = new Promise((resolve, reject) => {
   window.addEventListener('libs-error', (e) => reject(new Error(`Could not load the reader library (${e.detail}). Check the internet connection.`)), { once: true });
 });
 
-function setModel(next) {
-  App.model = { status: 'loading', device: null, error: null, ...next };
+// Sets one reader's state; the screen only follows the reader that is chosen.
+// next.callout ({ text, actions }) replaces the default message for that state.
+function setModel(next, id = 'lighton') {
+  App.models[id] = { status: 'loading', device: null, error: null, ...next };
+  if (id !== App.engineId) return;
   renderModel();
   renderControls();
+  refreshModelCallout();
+}
+
+function refreshModelCallout() {
+  const m = App.model;
+  if (m.callout) { setModelCallout(m.callout.text, m.callout.actions); return; }
+  if (App.engineId === 'ocria') {
+    setModelCallout(m.status === 'error' ? m.error : null, [{ label: 'Try again', run: loadOcria }]);
+    return;
+  }
   const sourceActions = [
     { label: 'Choose model folder', run: pickModelFolder },
     { label: 'Load from Hugging Face', run: useHubModel },
   ];
-  if (App.model.status === 'needfolder') {
+  if (m.status === 'needfolder') {
     setModelCallout('The OCR model is not loaded yet. Choose its LightOnOCR-3-0.8B-ONNX folder once, or load it from Hugging Face.', sourceActions);
-  } else if (App.model.status === 'error') {
-    setModelCallout(App.model.error, sourceActions);
+  } else if (m.status === 'error') {
+    setModelCallout(m.error, sourceActions);
   } else {
     setModelCallout(null);
   }
+}
+
+// Starts loading a reader the first time it is chosen; a loaded reader stays in memory when the other is picked.
+function ensureEngine(id) {
+  if (App.models[id].status !== 'idle') return;
+  if (id === 'ocria') loadOcria(); else initModel();
+}
+
+function chooseEngine(id) {
+  if (isRunning() || !ENGINES[id] || id === App.engineId) return;
+  App.engineId = id;
+  try { localStorage.setItem(ENGINE_KEY, id); } catch { /* not remembered */ }
+  setSeg(el.engineSeg, 'engine', id);
+  ensureEngine(id);
+  renderModel();
+  renderControls();
+  refreshModelCallout();
+  announce(`${ENGINES[id].name} chosen`);
 }
 
 function setModelCallout(text, actions = []) {
@@ -1150,7 +1309,8 @@ function createLoadProgress() {
     let loaded = 0;
     for (const bytes of files.values()) loaded += bytes;
     const pct = Math.min(99, Math.floor((loaded / MODEL_TOTAL_BYTES) * 100));
-    if (pct !== App.model.progress) { App.model = { ...App.model, progress: pct }; renderModel(); }
+    const m = App.models.lighton;
+    if (pct !== m.progress) { m.progress = pct; if (App.engineId === 'lighton') renderModel(); }
   };
 }
 
@@ -1162,7 +1322,7 @@ let loadWatch = null;
 // late (or a retry started while another is pending) cannot overwrite the result of the load that is current.
 let loadSeq = 0;
 function failLoad(seq, message) {
-  if (seq !== loadSeq || App.model.status !== 'loading') return;
+  if (seq !== loadSeq || App.models.lighton.status !== 'loading') return;
   clearInterval(loadWatch);
   App.engine = null;
   setModel({ status: 'error', error: message });
@@ -1191,7 +1351,7 @@ async function loadModel(source) {
     clearInterval(loadWatch);
     App.engine = { TX, processor, model };
     setModel({ status: 'ready', device: 'webgpu' });
-    announce('Model ready');
+    if (App.engineId === 'lighton') announce('LightOnOCR-3 ready');
   } catch (err) {
     failLoad(seq, err.message || String(err));
   }
@@ -1242,11 +1402,92 @@ async function initModel() {
   if (!saved) { setModel({ status: 'needfolder' }); return; }
   if (saved === HUB_SOURCE) { loadModel(HUB_SOURCE); return; }
   if ((await saved.queryPermission({ mode: 'read' })) === 'granted') { loadModel(saved); return; }
-  setModel({ status: 'needfolder' });
-  setModelCallout('Allow this page to read the model folder again.', [{
+  setModel({ status: 'needfolder', callout: { text: 'Allow this page to read the model folder again.', actions: [{
     label: 'Allow access',
     run: async () => { if ((await saved.requestPermission({ mode: 'read' })) === 'granted') loadModel(saved); },
-  }]);
+  }] } });
+}
+
+// ─── OCRia-nano (LiteParse WebAssembly in a worker; CPU, no WebGPU needed) ───
+const LITEPARSE_VERSION = '2.23.4';   // pins OCRia-nano-1.5 (it downloads the v1.5.0 model files and checks their sha256)
+const LITEPARSE_URL = `https://cdn.jsdelivr.net/npm/@llamaindex/liteparse-wasm@${LITEPARSE_VERSION}/pkg/liteparse_wasm.js`;
+const LITEPARSE_WASM_URL = `https://cdn.jsdelivr.net/npm/@llamaindex/liteparse-wasm@${LITEPARSE_VERSION}/pkg/liteparse_wasm_bg.wasm`;
+const OCRIA_CACHE = `ocria-nano-${LITEPARSE_VERSION}`;
+const OCRIA_TOTAL_BYTES = 78.5e6;   // wasm build (23.2 MB) + detector, router, four recognizers and LayoutNet (55.4 MB)
+const Ocria = { worker: null, seq: 0, pending: null };
+
+function loadOcria() {
+  Ocria.worker?.terminate();
+  Ocria.pending?.reject(new Error('The OCRia-nano worker was restarted.'));
+  Ocria.pending = null;
+  const seq = ++Ocria.seq;
+  setModel({ status: 'loading', progress: 0 }, 'ocria');
+  let worker;
+  try {
+    const src = URL.createObjectURL(new Blob([$('ocriaWorker').textContent], { type: 'text/javascript' }));
+    worker = new Worker(src, { type: 'module' });
+  } catch (err) {
+    setModel({ status: 'error', error: `This browser cannot start the OCRia-nano worker (${err.message || err}).` }, 'ocria');
+    return;
+  }
+  Ocria.worker = worker;
+  const fail = (message) => {
+    worker.terminate();
+    Ocria.pending?.reject(new Error(message));
+    Ocria.pending = null;
+    setModel({ status: 'error', error: message }, 'ocria');
+  };
+  worker.onmessage = (e) => {
+    if (seq !== Ocria.seq) return;
+    const msg = e.data;
+    if (msg.type === 'progress') {
+      const m = App.models.ocria;
+      const pct = Math.min(99, Math.floor((msg.loaded / OCRIA_TOTAL_BYTES) * 100));
+      if (pct !== m.progress) { m.progress = pct; if (App.engineId === 'ocria') renderModel(); }
+    } else if (msg.type === 'ready') {
+      setModel({ status: 'ready', device: 'cpu' }, 'ocria');
+      if (App.engineId === 'ocria' && !isRunning()) announce('OCRia-nano ready');
+    } else if (msg.type === 'loadError') {
+      fail(`OCRia-nano could not load: ${msg.message}. Check the connection and try again.`);
+    } else if (msg.type === 'result') {
+      const p = Ocria.pending;
+      Ocria.pending = null;
+      p?.resolve(msg);
+    } else if (msg.type === 'parseError') {
+      const p = Ocria.pending;
+      Ocria.pending = null;
+      p?.reject(new Error(`OCRia-nano could not read this page: ${msg.message}`));
+      loadOcria();   // a WebAssembly failure can leave the instance unusable: start a fresh one (from cache)
+    }
+  };
+  worker.onerror = (e) => {
+    e.preventDefault();
+    if (seq === Ocria.seq) fail(`OCRia-nano stopped working${e.message ? `: ${e.message}` : ''}. Try again.`);
+  };
+  worker.postMessage({ type: 'load', libUrl: LITEPARSE_URL, wasmUrl: LITEPARSE_WASM_URL, cacheName: OCRIA_CACHE });
+}
+
+// Stop cannot interrupt WebAssembly mid-page, so the worker is ended and a new one loads from cache.
+function stopOcria() {
+  const p = Ocria.pending;
+  if (!p) return;
+  Ocria.pending = null;
+  p.reject(Object.assign(new Error('Stopped'), { stopped: true }));
+  loadOcria();
+}
+
+// Reads one page image (PNG blob). OCRia-nano returns the whole page at once; there is no token stream.
+async function readOcria(blob) {
+  if (App.models.ocria.status !== 'ready') throw new Error('OCRia-nano is not loaded.');
+  const started = performance.now();
+  const bytes = await blob.arrayBuffer();
+  const msg = await new Promise((resolve, reject) => {
+    Ocria.pending = { resolve, reject };
+    Ocria.worker.postMessage({ type: 'parse', bytes }, [bytes]);
+  });
+  const seconds = +((performance.now() - started) / 1000).toFixed(1);
+  const text = App.job.mode === 'grounding' ? groundedMarkdown(msg) : msg.markdown;
+  return { text, tokens: 0, seconds, truncated: false };
 }
 
 // ─── Documents: page rendering (PDF via pdf.js, images via canvas) ───
@@ -1359,6 +1600,11 @@ el.nextPage.addEventListener('click', () => goPage(1));
 el.helpBtn.addEventListener('click', () => el.helpDialog.showModal());
 el.helpClose.addEventListener('click', () => el.helpDialog.close());
 
+el.engineSeg.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-engine]');
+  if (!b || b.disabled) return;
+  chooseEngine(b.dataset.engine);
+});
 el.modeSeg.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-mode]');
   if (!b || b.disabled) return;
@@ -1448,10 +1694,11 @@ window.addEventListener('keydown', (e) => {
 
 // ─── Init ───
 window.App = App;   // DOM contract + state for automated checks
-[el.modeSeg, el.qualitySeg, el.viewSeg].forEach(enableSegKeys);
+setSeg(el.engineSeg, 'engine', App.engineId);
+[el.engineSeg, el.modeSeg, el.qualitySeg, el.viewSeg].forEach(enableSegKeys);
 if (window.lucide) lucide.createIcons();
 render();
-initModel();
+ensureEngine(App.engineId);
 
 // ─── Reveal ───
 const FONT_WAIT_MS = 1500;
