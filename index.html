@@ -800,7 +800,7 @@ function renderModel() {
   const { name, device } = ENGINES[App.engineId];
   const map = {
     idle: ['yellow', name],
-    loading: ['yellow', progress ? `Loading ${name} · ${progress}%` : `Loading ${name}`],
+    loading: ['yellow', `${App.model.phase === 'download' ? 'Downloading' : 'Loading'} ${name}${progress ? ` · ${progress}%` : ''}`],
     ready: ['green', `${name} ready · ${device}`],
     error: ['red', `${name} failed`],
   };
@@ -1284,6 +1284,8 @@ async function hubDirectory() {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle(HUB_DIR, { create: true });
 }
+// Called with (file name, bytes received so far) while a file downloads: drives the progress bar and the stall watchdog.
+let hubActivity = null;
 function downloadHubFile(nativeFetch, dir, name, url, opts) {
   if (hubInflight.has(url)) return hubInflight.get(url);
   const transfer = (async () => {
@@ -1292,7 +1294,9 @@ function downloadHubFile(nativeFetch, dir, name, url, opts) {
         const response = await nativeFetch(url, opts);
         if (!response.ok) return response.status;
         const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-        await response.body.pipeTo(writable);   // closes (commits) the file only after the whole body arrives
+        let received = 0;
+        const counter = new TransformStream({ transform(chunk, ctrl) { received += chunk.byteLength; hubActivity?.(name, received); ctrl.enqueue(chunk); } });
+        await response.body.pipeThrough(counter).pipeTo(writable);   // closes (commits) the file only after the whole body arrives
         return 200;
       } catch (err) {
         if (attempt >= HUB_FETCH_ATTEMPTS) throw err;
@@ -1310,10 +1314,16 @@ async function hubFile(nativeFetch, path, opts) {
   const dir = await hubDirectory();
   const name = path.replaceAll('/', '__');
   const stored = await dir.getFileHandle(name).then((h) => h.getFile(), () => null);
-  if (stored) return new Response(stored);
+  if (stored) return fileResponse(stored);
   const status = await downloadHubFile(nativeFetch, dir, name, url, opts);
   if (status !== 200) return new Response(null, { status });
-  return new Response(await (await dir.getFileHandle(name)).getFile());
+  return fileResponse(await (await dir.getFileHandle(name)).getFile());
+}
+
+// The size header matters: without it transformers.js grows its buffer step by step and copies all it
+// has read at every step, which turned reading the 870 MB model from disk into a ~55 s wait.
+function fileResponse(file) {
+  return new Response(file, { headers: { 'Content-Length': String(file.size), 'Content-Type': 'application/octet-stream' } });
 }
 
 // Serves the model's URLs from the Hugging Face repo (through the OPFS copy); everything else keeps the normal fetch.
@@ -1338,17 +1348,23 @@ function installModelFetch(TX) {
 // Combines transformers.js per-file progress events into one percentage. The total is the model's
 // known size (all LightOnOCR-3 ONNX files), so the bar does not jump to 100% after the first small file.
 const MODEL_TOTAL_BYTES = 870e6;
+// Two phases on a first visit: downloading into OPFS (most of the wait), then reading into the model.
+// A later visit only reads. The bar runs 0–85% for the download and 85–99% for the read.
 function createLoadProgress() {
-  const files = new Map();
-  return (event) => {
-    if (event.status === 'progress') files.set(event.file, event.loaded);
-    else if (event.status === 'done') return;
-    else return;
-    let loaded = 0;
-    for (const bytes of files.values()) loaded += bytes;
-    const pct = Math.min(99, Math.floor((loaded / MODEL_TOTAL_BYTES) * 100));
+  const downloaded = new Map(), read = new Map();
+  const sum = (m) => { let n = 0; for (const b of m.values()) n += b; return n; };
+  const update = () => {
+    const frac = downloaded.size
+      ? 0.85 * (sum(downloaded) / MODEL_TOTAL_BYTES) + 0.15 * (sum(read) / MODEL_TOTAL_BYTES)
+      : sum(read) / MODEL_TOTAL_BYTES;
+    const pct = Math.min(99, Math.floor(frac * 100));
+    const phase = downloaded.size && sum(downloaded) < MODEL_TOTAL_BYTES * 0.97 ? 'download' : 'read';
     const m = App.models.lighton;
-    if (pct !== m.progress) { m.progress = pct; if (App.engineId === 'lighton') renderModel(); }
+    if (pct !== m.progress || phase !== m.phase) { Object.assign(m, { progress: pct, phase }); if (App.engineId === 'lighton') renderModel(); }
+  };
+  return {
+    onRead(event) { if (event.status === 'progress') { read.set(event.file, event.loaded); update(); } },
+    onDownload(name, bytes) { downloaded.set(name, bytes); update(); },
   };
 }
 
@@ -1372,7 +1388,8 @@ async function loadModel() {
   setModel({ status: 'loading' });
   const reportProgress = createLoadProgress();
   let lastActivity = Date.now();
-  const onProgress = (event) => { lastActivity = Date.now(); reportProgress(event); };
+  const onProgress = (event) => { lastActivity = Date.now(); reportProgress.onRead(event); };
+  hubActivity = (name, bytes) => { lastActivity = Date.now(); reportProgress.onDownload(name, bytes); };
   clearInterval(loadWatch);
   loadWatch = setInterval(() => {
     if (Date.now() - lastActivity > LOAD_STALL_MS) failLoad(seq, 'The model download stalled. Check the connection and load it again.');
