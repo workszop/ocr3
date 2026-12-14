@@ -1251,13 +1251,15 @@ async function recoverFromGpuLoss(err) {
 }
 
 // Integrated Intel graphics hang on full-size pages, so they start at the safe cap instead of finding
-// out the slow way. A cap already learned from a GPU loss is kept.
+// out the slow way; a cap already learned from a GPU loss is kept. Firefox hides the GPU's maker
+// (vendor is empty there): with an unknown GPU, small images are not enlarged (see openDocument).
+let gpuKnown = false;
 async function pickPixelCap() {
+  let vendor = '';
+  try { vendor = (await navigator.gpu.requestAdapter())?.info?.vendor || ''; } catch { /* unknown */ }
+  gpuKnown = !!vendor;
   try { if (localStorage.getItem(PIXELS_KEY)) return; } catch { return; }
-  try {
-    const adapter = await navigator.gpu.requestAdapter();
-    if (adapter?.info?.vendor === 'intel') maxPixels = MAX_PIXELS_SAFE;
-  } catch { /* keep the default */ }
+  if (vendor === 'intel') maxPixels = MAX_PIXELS_SAFE;
 }
 
 // Restores a document parked by recoverFromGpuLoss; it is read as soon as LightOnOCR-3 is ready.
@@ -1607,8 +1609,10 @@ async function openDocument(file) {
   try { bitmap = await createImageBitmap(file); }
   catch { throw new Error('This image format cannot be read in the browser. Use PNG, JPG or WEBP.'); }
   // LightOnOCR-3 is trained on pages rendered to a 2048 px longest edge: a small photo goes in enlarged,
-  // or its boxes land in the wrong place. OCRia-nano reads lines at its own scale, so it gets the original.
-  const upscale = App.job?.engine === 'lighton' ? Infinity : 1;
+  // or its boxes land in the wrong place. That is only done when the GPU is known, so the pixel cap fits it:
+  // in Firefox (GPU hidden) an enlarged page hung an Intel iGPU even at 1.7 M pixels, while the photo at its
+  // own size (0.6 M) read fine. OCRia-nano reads lines at its own scale, so it always gets the original.
+  const upscale = App.job?.engine === 'lighton' && gpuKnown ? Infinity : 1;
   return {
     pageCount: 1,
     destroy: () => bitmap.close(),
