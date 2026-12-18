@@ -348,6 +348,7 @@ kbd { font-family: var(--font-mono); font-size: 12px; background: var(--paper-2)
         <div class="edu-seg" role="radiogroup" aria-labelledby="engineLabel" id="engineSeg">
           <button role="radio" data-engine="lighton" class="active" aria-checked="true" title="LightOnOCR-3 · 0.8B vision-language model on the GPU (WebGPU) · about 870 MB, downloaded once">LightOnOCR-3</button>
           <button role="radio" data-engine="ocria" aria-checked="false" title="OCRia-nano 1.5 · 32M-parameter OCR and layout models on the CPU (WebAssembly) · about 78 MB, downloaded once">OCRia-nano</button>
+          <button role="radio" data-engine="paddle" aria-checked="false" title="PaddleOCR-VL 1.8 · a layout detector plus a 0.9B vision-language model that reads the page block by block on the GPU (WebGPU) · about 1.96 GB, downloaded once">PaddleOCR-VL</button>
         </div>
       </div>
       <div class="field">
@@ -378,8 +379,8 @@ kbd { font-family: var(--font-mono); font-size: 12px; background: var(--paper-2)
 </header>
 
 <header class="page-head">
-  <p class="edu-lead">Drop in a scan, photo or PDF and pick a reader: LightOnOCR-3, a 0.8B vision-language model on the GPU, or OCRia-nano, a 32M-parameter detector and recognizer pipeline on the CPU. Both turn the page into Markdown and run locally on this computer, so nothing leaves it.</p>
-  <p class="model-credit">OCRia-nano by <a href="https://huggingface.co/llamaindex/OCRia-nano" target="_blank" rel="noopener">LlamaIndex</a>, run with <a href="https://github.com/run-llama/liteparse" target="_blank" rel="noopener">LiteParse</a>, used unchanged under the <a href="https://huggingface.co/llamaindex/OCRia-nano/blob/v1.5.0/LICENSE" target="_blank" rel="noopener">OCRia-nano Model License</a> (use restrictions in its Attachment A apply). LightOnOCR-3 by <a href="https://huggingface.co/lightonai" target="_blank" rel="noopener">LightOn</a>.</p>
+  <p class="edu-lead">Drop in a scan, photo or PDF and pick a reader: LightOnOCR-3, a 0.8B vision-language model on the GPU, OCRia-nano, a 32M-parameter detector and recognizer pipeline on the CPU, or PaddleOCR-VL, a layout detector with a 0.9B vision-language model that reads the page block by block on the GPU. All three turn the page into Markdown and run locally on this computer, so nothing leaves it.</p>
+  <p class="model-credit">OCRia-nano by <a href="https://huggingface.co/llamaindex/OCRia-nano" target="_blank" rel="noopener">LlamaIndex</a>, run with <a href="https://github.com/run-llama/liteparse" target="_blank" rel="noopener">LiteParse</a>, used unchanged under the <a href="https://huggingface.co/llamaindex/OCRia-nano/blob/v1.5.0/LICENSE" target="_blank" rel="noopener">OCRia-nano Model License</a> (use restrictions in its Attachment A apply). LightOnOCR-3 by <a href="https://huggingface.co/lightonai" target="_blank" rel="noopener">LightOn</a>. <a href="https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8" target="_blank" rel="noopener">PaddleOCR-VL-1.8</a> and <a href="https://huggingface.co/PaddlePaddle/PP-DocLayoutV4" target="_blank" rel="noopener">PP-DocLayoutV4</a> by PaddlePaddle (Apache-2.0), run from the ONNX conversions by <a href="https://huggingface.co/cursedhelm/PaddleOCR-VL-1.8-ONNX" target="_blank" rel="noopener">cursedhelm</a> and <a href="https://huggingface.co/sinkect/PP-DocLayoutV4-ONNX-WebGPU" target="_blank" rel="noopener">sinkect</a>.</p>
 </header>
 
 <main class="workspace">
@@ -566,20 +567,27 @@ const LABEL_TONE = {
   image: 'grape', header_image: 'grape', footer_image: 'grape',
   formula: 'berry', code: 'berry',
   header: 'ink', footer: 'ink', page_number: 'ink', footnote: 'ink', caption: 'ink',
+  // PP-DocLayoutV4 (PaddleOCR-VL) names its blocks differently
+  abstract: 'blue', content: 'blue', reference_content: 'blue', vertical_text: 'blue',
+  doc_title: 'yellow', paragraph_title: 'yellow',
+  seal: 'grape',
+  display_formula: 'berry', inline_formula: 'berry', algorithm: 'berry',
+  figure_title: 'ink', formula_number: 'ink', number: 'ink', vision_footnote: 'ink',
 };
 const LEGEND = [['blue', 'Text'], ['yellow', 'Title'], ['green', 'Table / chart'], ['grape', 'Image'], ['berry', 'Formula / code'], ['ink', 'Header / footer / caption']];
 const ENGINES = {
   lighton: { name: 'LightOnOCR-3', device: 'WebGPU' },
   ocria: { name: 'OCRia-nano', device: 'CPU' },
+  paddle: { name: 'PaddleOCR-VL', device: 'WebGPU' },
 };
 const ENGINE_KEY = 'ocr.engine';
 const savedEngine = (() => { try { return localStorage.getItem(ENGINE_KEY); } catch { return null; } })();
 
 // ─── State ───
 const App = {
-  engineId: ENGINES[savedEngine] ? savedEngine : 'lighton',   // which reader runs: lighton | ocria
+  engineId: ENGINES[savedEngine] ? savedEngine : 'lighton',   // which reader runs: lighton | ocria | paddle
   // Per reader: idle | loading | ready | error. App.model is the chosen reader's.
-  models: { lighton: { status: 'idle' }, ocria: { status: 'idle' } },
+  models: { lighton: { status: 'idle' }, ocria: { status: 'idle' }, paddle: { status: 'idle' } },
   get model() { return this.models[this.engineId]; },
   engine: null,          // { TX, processor, model } once loaded
   stopRequested: false,
@@ -762,7 +770,7 @@ function renderMarkdown(src) {
   return html.replace(/@@MATH(\d+)@@/g, (_, i) => {
     const { tex, display } = math[+i];
     try {
-      return window.katex ? katex.renderToString(tex, { displayMode: display, throwOnError: false, output: 'html' }) : escapeHtml(tex);
+      return window.katex ? katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' }) : escapeHtml(tex);
     } catch { return escapeHtml(tex); }
   });
 }
@@ -1094,10 +1102,11 @@ async function runOcr() {
       handleEvent({ type: 'page', index: i, page: indices[i], image: preview, width: canvas.width, height: canvas.height });
       let r;
       try {
-        r = App.job.engine === 'ocria' ? await readOcria(blob) : await readCanvas(blob, i);
+        r = App.job.engine === 'ocria' ? await readOcria(blob) : App.job.engine === 'paddle' ? await readPaddle(canvas, i) : await readCanvas(blob, i);
       } catch (err) {
         if (err.stopped) { dropPage(i); break; }   // OCRia-nano was stopped mid-page: it has no partial text to keep
         if (App.job.engine === 'lighton' && isGpuLost(err)) await recoverFromGpuLoss(err);   // reloads the page, or throws
+        if (App.job.engine === 'paddle' && isGpuLost(err)) throw new Error('The graphics card stopped while reading this page (GPU device lost). Reload the page and try again, or use OCRia-nano, which runs on the CPU.');
         throw err;
       }
       tokens += r.tokens;
@@ -1136,6 +1145,10 @@ function handleEvent(ev) {
       job.pages[ev.index].text += ev.text;
       scheduleRender(ev.index);
       break;
+    case 'replace':
+      job.pages[ev.index].text = ev.text;
+      scheduleRender(ev.index);
+      break;
     case 'pageDone': {
       const p = job.pages[ev.index];
       Object.assign(p, { text: ev.text, tokens: ev.tokens, seconds: ev.seconds, truncated: ev.truncated, done: true });
@@ -1143,7 +1156,7 @@ function handleEvent(ev) {
       renderPage(ev.index);
       renderProgress();
       renderControls();
-      if (ev.truncated) toast(`Page ${ev.page} hit the token limit and may be cut off`);
+      if (ev.truncated) toast(`Page ${ev.page} may be incomplete: the model's output was cut short`);
       break;
     }
     case 'done':
@@ -1170,7 +1183,7 @@ function dropPage(index) {
 function stopOcr() {
   if (!isRunning()) return;
   App.stopRequested = true;
-  App.stopper?.interrupt();   // LightOnOCR-3: ends the page being generated at the next token
+  App.stopper?.interrupt();   // LightOnOCR-3: ends the page being generated at the next token (PaddleOCR-VL checks stopRequested itself)
   if (App.job.engine === 'ocria') stopOcria();
   toast('Stopping…');
 }
@@ -1305,6 +1318,13 @@ function refreshModelCallout() {
   const m = App.model;
   if (m.status !== 'error') { setModelCallout(null); return; }
   if (App.engineId === 'ocria') { setModelCallout(m.error, [{ label: 'Try again', run: loadOcria }]); return; }
+  if (App.engineId === 'paddle') {
+    setModelCallout(`PaddleOCR-VL could not load: ${m.error}`, [
+      { label: 'Try again', run: loadPaddle },
+      { label: 'Use OCRia-nano', run: () => chooseEngine('ocria') },
+    ]);
+    return;
+  }
   // LightOnOCR-3 needs a WebGPU graphics card; OCRia-nano runs on any computer's CPU.
   setModelCallout(`LightOnOCR-3 could not load: ${m.error}`, [
     { label: 'Try again', run: loadModel },
@@ -1315,7 +1335,7 @@ function refreshModelCallout() {
 // Starts loading a reader the first time it is chosen; a loaded reader stays in memory when the other is picked.
 function ensureEngine(id) {
   if (App.models[id].status !== 'idle') return;
-  if (id === 'ocria') loadOcria(); else loadModel();
+  if (id === 'ocria') loadOcria(); else if (id === 'paddle') loadPaddle(); else loadModel();
 }
 
 function chooseEngine(id) {
@@ -1360,7 +1380,7 @@ async function hubDirectory() {
 }
 // Called with (file name, bytes received so far) while a file downloads: drives the progress bar and the stall watchdog.
 let hubActivity = null;
-function downloadHubFile(nativeFetch, dir, name, url, opts) {
+function downloadHubFile(nativeFetch, dir, name, url, opts, onBytes) {
   if (hubInflight.has(url)) return hubInflight.get(url);
   const transfer = (async () => {
     for (let attempt = 1; ; attempt++) {
@@ -1369,7 +1389,7 @@ function downloadHubFile(nativeFetch, dir, name, url, opts) {
         if (!response.ok) return response.status;
         const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
         let received = 0;
-        const counter = new TransformStream({ transform(chunk, ctrl) { received += chunk.byteLength; hubActivity?.(name, received); ctrl.enqueue(chunk); } });
+        const counter = new TransformStream({ transform(chunk, ctrl) { received += chunk.byteLength; (onBytes || hubActivity)?.(name, received); ctrl.enqueue(chunk); } });
         await response.body.pipeThrough(counter).pipeTo(writable);   // closes (commits) the file only after the whole body arrives
         return 200;
       } catch (err) {
@@ -1572,6 +1592,624 @@ async function readOcria(blob) {
   return { text, tokens: 0, seconds, truncated: false };
 }
 
+// ─── PaddleOCR-VL-1.8 (onnxruntime-web on WebGPU: a layout detector, then one reading per block) ───
+// PP-DocLayoutV4 finds the page's blocks and their reading order; PaddleOCR-VL-1.8 (0.9B) then reads each
+// block's crop with the prompt that fits its kind (text, table, formula). transformers.js has no class for
+// this model, so its three graphs (vision encoder, token embedding, decoder) are run here directly.
+const ORT_VERSION = '1.31.1';
+const ORT_DIST = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+// Community ONNX conversions, pinned to a commit so the files cannot change under the page.
+const PADDLE_VL_URL = 'https://huggingface.co/cursedhelm/PaddleOCR-VL-1.8-ONNX/resolve/4bc7b4fc79c2194e25c4bcfac78e51e3730d36f7/';
+const PADDLE_LAYOUT_URL = 'https://huggingface.co/sinkect/PP-DocLayoutV4-ONNX-WebGPU/resolve/07136ae0c10b13d7c8518276876680b2db39b32f/';
+const PADDLE_FILES = {
+  tokenizer: { url: `${PADDLE_VL_URL}tokenizer.json`, bytes: 11189060 },
+  tokenizerConfig: { url: `${PADDLE_VL_URL}tokenizer_config.json`, bytes: 186859 },
+  layout: { url: `${PADDLE_LAYOUT_URL}inference.onnx`, bytes: 136864442 },
+  embed: { url: `${PADDLE_VL_URL}embed_tokens_fp16.onnx`, bytes: 361 },
+  embedData: { url: `${PADDLE_VL_URL}embed_tokens_fp16.onnx_data`, bytes: 211812352 },
+  vision: { url: `${PADDLE_VL_URL}vision_fp16.onnx`, bytes: 350835 },
+  visionData: { url: `${PADDLE_VL_URL}vision_fp16.onnx_data`, bytes: 877894880 },
+  decoder: { url: `${PADDLE_VL_URL}decoder_fp16.onnx`, bytes: 396685 },
+  decoderData: { url: `${PADDLE_VL_URL}decoder_fp16.onnx_data`, bytes: 721496064 },
+};
+const PADDLE_TOTAL_BYTES = Object.values(PADDLE_FILES).reduce((n, f) => n + f.bytes, 0);
+const PADDLE_DIR = 'paddleocr-vl-hub';   // OPFS folder, next to LightOnOCR-3's
+const PADDLE_SESSIONS = 4;
+const PADDLE_IMAGE_TOKEN = 100295;
+const PADDLE_EOS = 2;
+const PADDLE_HIDDEN = 1024;
+const PADDLE_PATCH = 14;
+const PADDLE_POS_GRID = 27;    // the vision encoder's learned position grid is 27 x 27
+const PADDLE_ROPE = 72;
+const PADDLE_MIN_PIXELS = 112896;     // a block is resized into this range before it is read (model card)
+const PADDLE_MAX_PIXELS = 1003520;
+const PADDLE_FAST_PIXELS = 501760;    // Resolution "Faster": half the image tokens for a large block
+const PADDLE_MAX_TOKENS = 4096;       // per block
+const PADDLE_CACHE_NAMES = Array.from({ length: 18 }, (_, i) => [`key_${i}`, `value_${i}`]).flat();
+const PADDLE_LAYOUT_SIZE = 800;
+const PADDLE_LAYOUT_THRESHOLD = 0.3;
+const PADDLE_LABELS = ['abstract', 'algorithm', 'aside_text', 'chart', 'content', 'display_formula', 'doc_title', 'figure_title', 'footer',
+  'footer_image', 'footnote', 'formula_number', 'header', 'header_image', 'image', 'inline_formula', 'number', 'paragraph_title',
+  'reference', 'reference_content', 'seal', 'table', 'text', 'vertical_text', 'vision_footnote'];
+// A block inside one of these is dropped (the pipeline's "large" merge mode): the outer block is read as a whole.
+const PADDLE_KEEP_OUTER = new Set(['chart', 'display_formula', 'doc_title', 'inline_formula', 'paragraph_title']);
+const PADDLE_PICTURES = new Set(['image', 'header_image', 'footer_image', 'chart', 'seal']);   // boxed, not read
+// Left out of plain text, as in the PaddleOCR-VL pipeline's Markdown; "Text + layout" shows every block.
+const PADDLE_MARGINAL = new Set(['number', 'footnote', 'header', 'header_image', 'footer', 'footer_image', 'aside_text']);
+const Paddle = { seq: 0, ort: null, sessions: null, tokenizer: null, watch: null };
+
+// One model file: from OPFS when it is there in full, else downloaded into it (see downloadHubFile).
+async function paddleFile(key, onBytes) {
+  const { url, bytes } = PADDLE_FILES[key];
+  if (!navigator.storage?.getDirectory) {   // no OPFS (e.g. file://): keep it in memory for this visit
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`a model file could not be downloaded (HTTP ${res.status})`);
+    const blob = await res.blob();
+    onBytes(key, blob.size);
+    return blob;
+  }
+  const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(PADDLE_DIR, { create: true });
+  const name = url.slice(url.indexOf('.co/') + 4).replaceAll('/', '__');   // carries the commit: a new pin is a new file
+  const stored = await dir.getFileHandle(name).then((h) => h.getFile(), () => null);
+  if (stored?.size === bytes) { onBytes(key, bytes, true); return stored; }
+  const status = await downloadHubFile(window.fetch.bind(window), dir, name, url, undefined, (_, received) => onBytes(key, received));
+  if (status !== 200) throw new Error(`a model file could not be downloaded (HTTP ${status})`);
+  const file = await (await dir.getFileHandle(name)).getFile();
+  if (file.size !== bytes) throw new Error('a model file arrived incomplete');
+  return file;
+}
+
+// Loads the layout detector and PaddleOCR-VL-1.8 (about 1.96 GB on a first visit; from OPFS afterwards).
+async function loadPaddle() {
+  const seq = ++Paddle.seq;
+  setModel({ status: 'loading', progress: 0, phase: 'read' }, 'paddle');
+  Paddle.sessions = null;
+  const opened = [];
+  const got = new Map();
+  let fresh = false, downloading = false, lastActivity = Date.now(), built = 0;
+  // Two phases on a first visit: downloading into OPFS (0–85%), then building the four GPU sessions (85–99%).
+  const show = () => {
+    const m = App.models.paddle;
+    if (seq !== Paddle.seq || m.status !== 'loading') return;
+    let sum = 0;
+    for (const b of got.values()) sum += b;
+    const frac = fresh ? 0.85 * (sum / PADDLE_TOTAL_BYTES) + 0.15 * (built / PADDLE_SESSIONS) : built / PADDLE_SESSIONS;
+    const pct = Math.min(99, Math.floor(frac * 100));
+    const phase = fresh && sum < PADDLE_TOTAL_BYTES ? 'download' : 'read';
+    if (pct !== m.progress || phase !== m.phase) { Object.assign(m, { progress: pct, phase }); if (App.engineId === 'paddle') renderModel(); }
+  };
+  const onBytes = (key, bytes, cached) => {
+    if (!cached) { fresh = true; lastActivity = Date.now(); }
+    got.set(key, bytes);
+    show();
+  };
+  const release = () => opened.forEach((s) => s.release().catch(() => {}));
+  const fail = (message) => {
+    if (seq !== Paddle.seq || App.models.paddle.status !== 'loading') return;
+    clearInterval(Paddle.watch);
+    setModel({ status: 'error', error: message }, 'paddle');
+  };
+  clearInterval(Paddle.watch);
+  Paddle.watch = setInterval(() => {
+    if (downloading && Date.now() - lastActivity > LOAD_STALL_MS) fail('The model download stalled. Check the connection and load it again.');
+  }, 5000);
+  try {
+    if (!navigator.gpu) throw new Error('WebGPU is not available in this browser. Use a recent Chrome or Edge.');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('No WebGPU graphics card was found.');
+    if (!adapter.features.has('shader-f16')) throw new Error('This graphics card has no 16-bit shader support (shader-f16), which this build of the model needs.');
+    const TX = await libs;   // its tokenizer and nothing else
+    const ort = Paddle.ort || (Paddle.ort = await import(`${ORT_DIST}ort.webgpu.bundle.min.mjs`));
+    ort.env.wasm.wasmPaths = ORT_DIST;
+    ort.env.wasm.numThreads = 1;   // threads need a cross-origin isolated page; the work runs on the GPU
+    ort.env.logLevel = 'error';
+    downloading = true;
+    lastActivity = Date.now();
+    const files = Object.fromEntries(await Promise.all(Object.keys(PADDLE_FILES).map(async (key) => [key, await paddleFile(key, onBytes)])));
+    downloading = false;
+    if (seq !== Paddle.seq) return;
+    const open = async (graph, data, options) => {
+      if (seq !== Paddle.seq) throw new Error('superseded');
+      const session = await ort.InferenceSession.create(new Uint8Array(await files[graph].arrayBuffer()), {
+        executionProviders: ['webgpu'],
+        logSeverityLevel: 3,   // errors only: the layout graph alone logs dozens of "unused initializer" warnings
+        ...(data ? { externalData: [{ path: PADDLE_FILES[data].url.split('/').pop(), data: new Uint8Array(await files[data].arrayBuffer()) }] } : {}),
+        ...options,
+      });
+      opened.push(session);
+      built++;
+      show();
+      return session;
+    };
+    const sessions = {
+      layout: await open('layout'),
+      embed: await open('embed', 'embedData'),
+      vision: await open('vision', 'visionData'),
+      // The key/value cache stays on the GPU between tokens: copying it back and forth costs more than the decoding.
+      decoder: await open('decoder', 'decoderData', {
+        preferredOutputLocation: { logits: 'cpu', ...Object.fromEntries(PADDLE_CACHE_NAMES.map((n) => [`present_${n}`, 'gpu-buffer'])) },
+      }),
+    };
+    const tokenizer = new TX.PreTrainedTokenizer(JSON.parse(await files.tokenizer.text()), JSON.parse(await files.tokenizerConfig.text()));
+    if (seq !== Paddle.seq) { release(); return; }
+    clearInterval(Paddle.watch);
+    Object.assign(Paddle, { sessions, tokenizer });
+    setModel({ status: 'ready', device: 'webgpu' }, 'paddle');
+    if (App.engineId === 'paddle' && !isRunning()) announce('PaddleOCR-VL ready');
+  } catch (err) {
+    release();
+    const message = err?.name === 'QuotaExceededError' ? 'there is not enough browser storage for the 1.96 GB model' : (err?.message || String(err));
+    fail(message);
+  }
+}
+
+// ── Layout: PP-DocLayoutV4 ──
+// Reading order from the detector's two pairwise outputs, as PaddleX decodes it: "roor" > 0 says block i comes
+// right before block j (edges; cycles are broken at their weakest edge), "rel" ranks blocks that no edge connects.
+function paddleReadingOrder(queries, rel, roor, total) {
+  if (queries.length <= 1) return queries.map(() => 0);
+  const nodes = [...new Set(queries)].sort((a, b) => a - b);
+  const n = nodes.length;
+  const at = (m, i, j) => m[nodes[i] * total + nodes[j]];
+  const edges = new Map();   // i * n + j -> confidence
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j && at(roor, i, j) > 0) edges.set(i * n + j, at(roor, i, j));
+  const findCycle = () => {
+    const next = Array.from({ length: n }, () => []);
+    for (const key of edges.keys()) next[Math.floor(key / n)].push(key % n);
+    const visited = new Uint8Array(n), onPath = new Uint8Array(n);
+    const path = [];
+    const dfs = (v) => {
+      visited[v] = onPath[v] = 1;
+      path.push(v);
+      for (const w of next[v]) {
+        if (!visited[w]) { const found = dfs(w); if (found) return found; }
+        else if (onPath[w]) return path.slice(path.indexOf(w));
+      }
+      path.pop();
+      onPath[v] = 0;
+      return null;
+    };
+    for (let v = 0; v < n; v++) {
+      if (visited[v]) continue;
+      path.length = 0;
+      const found = dfs(v);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (let cycle = findCycle(); cycle; cycle = findCycle()) {
+    let weakest = -1, low = 1e8;
+    cycle.forEach((a, k) => {
+      const key = a * n + cycle[(k + 1) % cycle.length];
+      if (edges.has(key) && edges.get(key) < low) { low = edges.get(key); weakest = key; }
+    });
+    if (weakest < 0) break;
+    edges.delete(weakest);
+  }
+  const dag = [...edges.keys()].map((key) => [Math.floor(key / n), key % n]);
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  dag.forEach(([a, b]) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; });
+  const groups = new Map();
+  for (let i = 0; i < n; i++) { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); }
+  const sigmoid = (x) => (x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Math.exp(x)));
+  const score = (i, j) => (i === j ? 0 : sigmoid(at(rel, i, j)));
+  const votes = Array.from({ length: n }, (_, j) => { let v = 0; for (let i = 0; i < n; i++) v += score(i, j); return v; });
+  const sequences = [...groups.values()].map((group) => {
+    if (group.length === 1) return group;
+    const inside = new Set(group);
+    const incoming = new Map(group.map((v) => [v, 0])), next = new Map(group.map((v) => [v, []]));
+    dag.forEach(([a, b]) => { if (inside.has(a) && inside.has(b)) { next.get(a).push(b); incoming.set(b, incoming.get(b) + 1); } });
+    const ready = group.filter((v) => incoming.get(v) === 0);
+    const out = [];
+    while (ready.length) {   // Kahn's sort; among the free blocks, the one "rel" puts ahead of the others goes first
+      let best = ready[0];
+      if (ready.length > 1) {
+        let top = -1;
+        best = null;
+        for (const c of ready) {
+          let sc = 0;
+          for (const o of ready) if (o !== c) sc += score(c, o);
+          if (sc > top || (sc === top && (best === null || c < best))) { top = sc; best = c; }
+        }
+      }
+      ready.splice(ready.indexOf(best), 1);
+      out.push(best);
+      for (const w of next.get(best)) { incoming.set(w, incoming.get(w) - 1); if (incoming.get(w) === 0) ready.push(w); }
+    }
+    return out;
+  });
+  const mean = (seq) => seq.reduce((s, v) => s + votes[v], 0) / seq.length;
+  const rank = new Map();
+  sequences.map((seq, k) => ({ seq, k, key: mean(seq) })).sort((a, b) => a.key - b.key || a.k - b.k)
+    .forEach(({ seq }) => seq.forEach((v) => rank.set(nodes[v], rank.size)));
+  return queries.map((q) => rank.get(q));
+}
+
+// Raw detections -> the page's blocks in reading order: [{ label, score, box: [x1, y1, x2, y2] }] in page pixels.
+// The filters are PaddleX's (score, NMS, page-sized pictures, containment, overlap), on upright boxes.
+function paddleLayoutBlocks({ rows, cols, count, queries, rel, roor, total }, width, height) {
+  let items = [];
+  for (let k = 0; k < count; k++) {
+    const r = rows.subarray(k * cols, (k + 1) * cols);
+    if (!(r[1] > PADDLE_LAYOUT_THRESHOLD) || r[0] < 0) continue;
+    const xs = cols >= 10 ? [r[2], r[4], r[6], r[8]] : [r[2], r[4]], ys = cols >= 10 ? [r[3], r[5], r[7], r[9]] : [r[3], r[5]];
+    const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(Math.round);
+    items.push({ label: PADDLE_LABELS[r[0]] || 'text', score: r[1], box, query: Number(queries[k]) });
+  }
+  if (!items.length) return [];
+  const order = paddleReadingOrder(items.map((it) => it.query), rel, roor, total);
+  items.forEach((it, k) => { it.order = order[k]; });
+  const area = ([x1, y1, x2, y2]) => Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const iou = (a, b) => {
+    const inter = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]) + 1) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]) + 1);
+    return inter / ((a[2] - a[0] + 1) * (a[3] - a[1] + 1) + (b[2] - b[0] + 1) * (b[3] - b[1] + 1) - inter);
+  };
+  // NMS: the higher score wins; two labels on one spot both stay unless the boxes nearly coincide
+  const kept = [];
+  for (const it of [...items].sort((a, b) => b.score - a.score)) {
+    if (kept.every((k) => iou(k.box, it.box) < (k.label === it.label ? 0.6 : 0.98))) kept.push(it);
+  }
+  items = kept;
+  // a picture covering nearly the whole page is the page itself
+  const pageArea = width * height, limit = width > height ? 0.82 : 0.93;
+  const clip = ([x1, y1, x2, y2]) => [Math.max(0, x1), Math.max(0, y1), Math.min(width, x2), Math.min(height, y2)];
+  const notHuge = items.filter((it) => !(it.label === 'image' && area(clip(it.box)) > limit * pageArea));
+  if (items.length > 1 && notHuge.length) items = notHuge;
+  // blocks that sit inside a chart, formula or title are part of it
+  items = items.filter((a) => !items.some((b) => b !== a && PADDLE_KEEP_OUTER.has(b.label) && area(a.box) > 0 && overlap(a.box, b.box) / area(a.box) >= 0.9));
+  items.sort((a, b) => a.order - b.order);
+  items.forEach((it) => { it.box = clip(it.box); });
+  items = items.filter((it) => it.label !== 'reference');   // the list's frame; its entries are separate blocks
+  const dropped = new Set();
+  items.forEach((a, i) => {
+    if (a.box[2] - a.box[0] < 6 || a.box[3] - a.box[1] < 6) dropped.add(i);
+    for (let j = i + 1; j < items.length; j++) {
+      if (dropped.has(i) || dropped.has(j)) continue;
+      const b = items[j];
+      const small = Math.min(area(a.box), area(b.box));
+      const ratio = small > 0 ? overlap(a.box, b.box) / small : 0;
+      if ((a.label === 'inline_formula' || b.label === 'inline_formula') && ratio > 0.5) {   // already part of its paragraph
+        if (a.label === 'inline_formula') dropped.add(i);
+        if (b.label === 'inline_formula') dropped.add(j);
+        continue;
+      }
+      if (ratio <= 0.7) continue;
+      const labels = new Set([a.label, b.label]);
+      const pictures = ['image', 'table', 'seal', 'chart'];
+      if (labels.size > 1 && pictures.some((l) => labels.has(l)) && (!labels.has('table') || [...labels].every((l) => pictures.includes(l)))) continue;
+      dropped.add(area(a.box) >= area(b.box) ? j : i);
+    }
+  });
+  return items.filter((_, i) => !dropped.has(i)).map(({ label, score, box }) => ({ label, score, box }));
+}
+
+async function paddleLayout(canvas) {
+  const { ort, sessions } = Paddle;
+  const S = PADDLE_LAYOUT_SIZE;
+  const small = document.createElement('canvas');
+  small.width = small.height = S;
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, S, S);   // the detector takes the page squeezed to 800 x 800
+  const { data } = ctx.getImageData(0, 0, S, S);
+  const plane = S * S;
+  const pixels = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    pixels[i] = data[4 * i] / 255;
+    pixels[plane + i] = data[4 * i + 1] / 255;
+    pixels[2 * plane + i] = data[4 * i + 2] / 255;
+  }
+  const out = await sessions.layout.run({
+    image: new ort.Tensor('float32', pixels, [1, 3, S, S]),
+    im_shape: new ort.Tensor('float32', Float32Array.of(S, S), [1, 2]),
+    scale_factor: new ort.Tensor('float32', Float32Array.of(S / canvas.height, S / canvas.width), [1, 2]),   // boxes come back in page pixels
+  });
+  // outputs, in order: boxes [N, 10] (label, score, four corners), box count, query index per box, and two [Q, Q] order matrices
+  const [boxes, num, queries, rel, roor] = sessions.layout.outputNames.map((name) => out[name]);
+  return paddleLayoutBlocks({
+    rows: boxes.data, cols: boxes.dims[1], count: Math.min(Number(num.data[0]), boxes.dims[0]),
+    queries: queries.data, rel: rel.data, roor: roor.data, total: rel.dims.at(-1),
+  }, canvas.width, canvas.height);
+}
+
+// ── Reading one block: PaddleOCR-VL-1.8 ──
+// Target size for a crop: both sides multiples of 28 (2 x 2 patches of 14 px become one image token),
+// area within the model's range, shape kept. Null for a sliver the model cannot take.
+function paddleRegionSize(width, height, maxPixels) {
+  if (width < 1 || height < 1 || Math.max(width, height) > 200 * Math.min(width, height)) return null;
+  const step = PADDLE_PATCH * 2;
+  let w = Math.max(step, Math.round(width / step) * step), h = Math.max(step, Math.round(height / step) * step);
+  if (w * h > maxPixels) {
+    const scale = Math.sqrt(maxPixels / (width * height));
+    w = Math.max(step, Math.floor(width * scale / step) * step);
+    h = Math.max(step, Math.floor(height * scale / step) * step);
+  } else if (w * h < PADDLE_MIN_PIXELS) {
+    const scale = Math.sqrt(PADDLE_MIN_PIXELS / (width * height));
+    w = Math.ceil(width * scale / step) * step;
+    h = Math.ceil(height * scale / step) * step;
+  }
+  return [w, h];
+}
+
+// A formula is read from its ink only: the white margin around it is cut off first (as the pipeline does).
+function paddleTrimMargin(canvas, [x1, y1, x2, y2]) {
+  const w = x2 - x1, h = y2 - y1;
+  if (w < 3 || h < 3) return [x1, y1, x2, y2];
+  const { data } = canvas.getContext('2d').getImageData(x1, y1, w, h);
+  const gray = new Uint8Array(w * h);
+  let lo = 255, hi = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const g = Math.round(0.299 * data[4 * i] + 0.587 * data[4 * i + 1] + 0.114 * data[4 * i + 2]);
+    gray[i] = g;
+    if (g < lo) lo = g;
+    if (g > hi) hi = g;
+  }
+  if (hi === lo) return [x1, y1, x2, y2];
+  let left = w, top = h, right = -1, bottom = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (Math.floor(((gray[y * w + x] - lo) / (hi - lo)) * 255) > 200) continue;   // paper
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right - left < 2 || bottom - top < 2) return [x1, y1, x2, y2];
+  return [x1 + left, y1 + top, x1 + right + 1, y1 + top + (bottom - top) + 1];
+}
+
+// Crop -> image tokens. The host prepares what Transformers computes in Python: the patches, the bilinear
+// lookup into the learned position grid, and the rotary tables (see the conversion's model card).
+async function paddleEncode(canvas, [x1, y1, x2, y2], maxPixels = PADDLE_MAX_PIXELS) {
+  const size = paddleRegionSize(x2 - x1, y2 - y1, maxPixels);
+  if (!size) return null;
+  const [width, height] = size;
+  const { ort, sessions } = Paddle;
+  const crop = document.createElement('canvas');
+  crop.width = width;
+  crop.height = height;
+  const ctx = crop.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, x1, y1, x2 - x1, y2 - y1, 0, 0, width, height);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  const P = PADDLE_PATCH, G = PADDLE_POS_GRID, R = PADDLE_ROPE;
+  const rows = height / P, cols = width / P, patches = rows * cols;
+  const pixels = new Float32Array(patches * 3 * P * P);
+  const posIdx = new BigInt64Array(patches * 4), posW = new Float32Array(patches * 4);
+  const cos = new Float32Array(patches * R), sin = new Float32Array(patches * R);
+  const gridPos = (index, n) => Math.max(0, Math.min(G - 1, (index + 0.5) * G / n - 0.5));
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const patch = row * cols + col;
+      let o = patch * 3 * P * P;
+      for (let ch = 0; ch < 3; ch++) {
+        for (let y = 0; y < P; y++) {
+          let i = ((row * P + y) * width + col * P) * 4 + ch;
+          for (let x = 0; x < P; x++, i += 4) pixels[o++] = data[i] / 127.5 - 1;
+        }
+      }
+      const gy = gridPos(row, rows), gx = gridPos(col, cols);
+      const y0 = Math.floor(gy), x0 = Math.floor(gx), y1g = Math.min(y0 + 1, G - 1), x1g = Math.min(x0 + 1, G - 1);
+      const fy = gy - y0, fx = gx - x0;
+      posIdx.set([BigInt(y0 * G + x0), BigInt(y0 * G + x1g), BigInt(y1g * G + x0), BigInt(y1g * G + x1g)], patch * 4);
+      posW.set([(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx], patch * 4);
+      for (let k = 0; k < R; k++) {
+        const angle = (k % 36 < 18 ? row : col) / 10000 ** ((k % 18) / 18);
+        cos[patch * R + k] = Math.cos(angle);
+        sin[patch * R + k] = Math.sin(angle);
+      }
+    }
+  }
+  const out = await sessions.vision.run({
+    pixel_values: new ort.Tensor('float32', pixels, [patches, 3, P, P]),
+    pos_idx: new ort.Tensor('int64', posIdx, [patches, 4]),
+    pos_w: new ort.Tensor('float32', posW, [patches, 4]),
+    rope_cos: new ort.Tensor('float32', cos, [patches, R]),
+    rope_sin: new ort.Tensor('float32', sin, [patches, R]),
+    merge_grid: new ort.Tensor('float32', new Float32Array((rows / 2) * (cols / 2)), [rows / 2, cols / 2]),
+  });
+  return { embeds: out.image_embeds, rows: rows / 2, cols: cols / 2 };
+}
+
+// The model can fall into repeating one token or phrase until the token limit (a dense form read as a table
+// does it within a few cells). When the last tokens are such a loop, returns how many tokens to keep: the
+// text up to the end of the first repetition. Otherwise -1. The thresholds leave real repetition alone
+// (a column of equal values, a grid of empty cells).
+function paddleLoopCut(tokens, table) {
+  const n = tokens.length;
+  const [minRepeats, minSpan] = table ? [8, 240] : [6, 96];
+  for (let unit = 1; unit <= 256; unit++) {
+    const span = unit === 1 ? 64 : Math.max(minRepeats * unit, minSpan);
+    if (span > n) break;
+    const first = n - span + unit;
+    let k = n - 1;
+    while (k >= first && tokens[k] === tokens[k - unit]) k--;
+    if (k >= first) continue;
+    let start = n - span;   // the loop may have begun before the window that was checked
+    while (start > 0 && tokens[start - 1] === tokens[start - 1 + unit]) start--;
+    return start + unit;
+  }
+  return -1;
+}
+
+// Reads one encoded crop (see paddleEncode) with a task prompt. Greedy decoding, one token at a time.
+// onText gets the text so far; table keeps the model's markup tokens (a table arrives as cell tokens).
+async function paddleRecognize(image, task, { table = false, onText = null } = {}) {
+  const { ort, sessions, tokenizer } = Paddle;
+  const imageTokens = image.rows * image.cols;
+  const prompt = `<|begin_of_sentence|>User: <|IMAGE_START|>${'<|IMAGE_PLACEHOLDER|>'.repeat(imageTokens)}<|IMAGE_END|>${task}\nAssistant:\n`;
+  let ids = tokenizer.encode(prompt, { add_special_tokens: false });
+  const promptLength = ids.length;
+  // Positions on three axes (time, height, width). Text has the same running number on all three; an image
+  // token keeps the image's start on the first and adds its row and column on the other two.
+  let positions = new BigInt64Array(promptLength * 3);
+  let position = 0, seen = 0;
+  ids.forEach((id, i) => {
+    const isImage = id === PADDLE_IMAGE_TOKEN;
+    positions[i] = BigInt(position);
+    positions[promptLength + i] = BigInt(position + (isImage ? Math.floor(seen / image.cols) : 0));
+    positions[2 * promptLength + i] = BigInt(position + (isImage ? seen % image.cols : 0));
+    if (!isImage) position++;
+    else if (++seen === imageTokens) position += Math.max(image.rows, image.cols);
+  });
+  const decode = () => tokenizer.decode(tokens, { skip_special_tokens: !table });
+  const tokens = [];
+  let cache = Object.fromEntries(PADDLE_CACHE_NAMES.map((n) => [n, new ort.Tensor('float16', new Uint16Array(0), [1, 2, 0, 128])]));
+  let truncated = true, looped = false;
+  try {
+    if (seen !== imageTokens) throw new Error('The model\'s image tokens could not be prepared.');
+    for (let step = 0; step < PADDLE_MAX_TOKENS; step++) {
+      const { inputs_embeds: embeds } = await sessions.embed.run({ input_ids: new ort.Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]) });
+      if (step === 0) {   // the image's embeddings take the place of its placeholder tokens
+        const text = embeds.data, img = image.embeds.data;
+        let k = 0;
+        ids.forEach((id, i) => { if (id === PADDLE_IMAGE_TOKEN) { text.set(img.subarray(k * PADDLE_HIDDEN, (k + 1) * PADDLE_HIDDEN), i * PADDLE_HIDDEN); k++; } });
+      }
+      const feeds = {
+        inputs_embeds: embeds,
+        position_ids: new ort.Tensor('int64', positions, [3, 1, ids.length]),
+        attention_mask: new ort.Tensor('int64', new BigInt64Array(promptLength + step).fill(1n), [1, promptLength + step]),
+      };
+      for (const n of PADDLE_CACHE_NAMES) feeds[`past_${n}`] = cache[n];
+      const out = await sessions.decoder.run(feeds);
+      Object.values(cache).forEach((t) => t.dispose());
+      cache = Object.fromEntries(PADDLE_CACHE_NAMES.map((n) => [n, out[`present_${n}`]]));
+      const logits = out.logits.data;
+      let best = 0;
+      for (let i = 1; i < logits.length; i++) if (logits[i] > logits[best]) best = i;
+      if (!Number.isFinite(logits[best])) throw new Error('PaddleOCR-VL returned invalid numbers on this graphics card.');
+      if (best === PADDLE_EOS) { truncated = false; break; }
+      tokens.push(best);
+      ids = [best];
+      positions = new BigInt64Array(3).fill(BigInt(position++));
+      if (App.stopRequested) { truncated = false; break; }
+      if (tokens.length % 8 === 0) {
+        const keep = paddleLoopCut(tokens, table);
+        if (keep >= 0) { tokens.length = keep; looped = true; truncated = false; break; }
+      }
+      if (tokens.length % 4 === 0 && onText) onText(decode());
+    }
+  } finally {
+    Object.values(cache).forEach((t) => t.dispose());
+  }
+  return { text: decode().trim(), tokens: tokens.length, truncated, looped };
+}
+
+// ── From the model's text to Markdown ──
+// A table comes back in OTSL: a cell token per grid position (<fcel> filled, <ecel> empty, <lcel>/<ucel>/<xcel>
+// = merged with the cell to the left / above / both) and <nl> at the end of each row.
+function otslToHtml(src) {
+  const rows = [[]];
+  let last = null;
+  for (const part of src.trim().split(/(<(?:nl|fcel|ecel|lcel|ucel|xcel)>)/)) {
+    const tag = /^<(nl|fcel|ecel|lcel|ucel|xcel)>$/.exec(part)?.[1];
+    if (tag === 'nl') { rows.push([]); last = null; }
+    else if (tag) { last = { tag, text: '' }; rows.at(-1).push(last); }
+    else if (last?.tag === 'fcel') last.text += part;
+  }
+  const grid = rows.filter((r) => r.length);
+  if (!grid.length) return '';
+  // rows of unequal length (a slip of the model): the width that changes the fewest cells, never cutting a filled one
+  const lengths = grid.map((r) => r.length);
+  const minWidth = Math.max(...grid.map((r) => r.reduce((m, c, i) => (c.tag === 'fcel' ? i + 1 : m), 0)));
+  let width = Math.max(minWidth, ...lengths), bestCost = Infinity;
+  for (let w = minWidth; w <= Math.max(minWidth, ...lengths); w++) {
+    const cost = lengths.reduce((s, n) => s + Math.abs(n - w), 0);
+    if (cost < bestCost) { bestCost = cost; width = w; }
+  }
+  if (!width) return '';
+  grid.forEach((r) => { r.length = Math.min(r.length, width); while (r.length < width) r.push({ tag: 'ecel', text: '' }); });
+  const is = (r, c, tags) => r < grid.length && c < width && tags.includes(grid[r][c].tag);
+  let html = '';
+  grid.forEach((row, r) => {
+    html += '<tr>';
+    row.forEach((cell, c) => {
+      if (cell.tag !== 'fcel' && cell.tag !== 'ecel') return;
+      let colspan = 1, rowspan = 1;
+      while (is(r, c + colspan, ['lcel', 'xcel'])) colspan++;
+      while (is(r + rowspan, c, ['ucel', 'xcel'])) rowspan++;
+      html += `<td${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${colspan > 1 ? ` colspan="${colspan}"` : ''}>${escapeHtml(cell.text.trim())}</td>`;
+    });
+    html += '</tr>';
+  });
+  return `<table>${html}</table>`;
+}
+
+function paddleMarkdown(label, raw) {
+  const text = raw.trim();
+  if (!text) return '';
+  if (label === 'table') return otslToHtml(text) || text;
+  // Inline and display math keep the model's own \( \) and \[ \] delimiters: unlike $, they also work glued to a word ("Warner\(^{1}\)")
+  const oneLine = (t) => t.replace(/-\n/g, '').replace(/\n/g, ' ');
+  switch (label) {
+    case 'doc_title': return `# ${oneLine(text)}`;
+    case 'paragraph_title': {   // "2.1 Methods" is one level below "2 Methods"
+      const numbering = /^(\d+(?:\.\d+)*)\.?\s/.exec(text);
+      return `${'#'.repeat(Math.min(6, 1 + (numbering ? numbering[1].split('.').length : 1)))} ${oneLine(text)}`;
+    }
+    case 'display_formula': return /\$\$|\\\[/.test(text) ? text : `$$\n${text}\n$$`;
+    case 'inline_formula': return /\$|\\\(/.test(text) ? text : `\\(${text}\\)`;
+    case 'content': return text.replace(/-\n/g, '  \n').replace(/\n/g, '  \n');   // a table of contents keeps its lines
+    case 'text': case 'vertical_text': case 'reference_content': case 'vision_footnote':
+      return text.replace(/\n\n/g, '\n').replace(/\n/g, '\n\n');
+    default: return text;
+  }
+}
+
+// Reads one page (its canvas): layout first, then block by block in reading order. The page's text is
+// replaced after every few tokens, so the result fills in as it is read.
+async function readPaddle(canvas, index) {
+  if (App.models.paddle.status !== 'ready') throw new Error('PaddleOCR-VL is not loaded.');
+  const started = performance.now();
+  const grounding = App.job.mode === 'grounding';
+  const { width, height } = canvas;
+  let blocks = await paddleLayout(canvas);
+  if (!blocks.length) blocks = [{ label: 'text', box: [0, 0, width, height] }];   // nothing detected: read the page as one block
+  const grid = (v, size) => Math.max(0, Math.min(1000, Math.round((v / size) * 1000)));
+  const maxPixels = App.maxSize < 2048 ? PADDLE_FAST_PIXELS : PADDLE_MAX_PIXELS;
+  const parts = [];
+  const show = (current) => handleEvent({ type: 'replace', index, text: [...parts, ...(current ? [current] : [])].join('\n\n') });
+  let tokens = 0, truncated = false;
+  for (const { label, box } of blocks) {
+    if (App.stopRequested) break;
+    const picture = PADDLE_PICTURES.has(label);
+    if (!grounding && (picture || PADDLE_MARGINAL.has(label))) continue;
+    const head = grounding ? `![${label}](${grid(box[0], width)},${grid(box[1], height)},${grid(box[2], width)},${grid(box[3], height)})\n` : '';
+    let body = '';
+    if (!picture) {
+      if (head) show(head);   // the box shows on the page while its block is read
+      const table = label === 'table', formula = label.includes('formula') && label !== 'formula_number';
+      const image = await paddleEncode(canvas, formula ? paddleTrimMargin(canvas, box) : box, maxPixels);
+      if (image) {
+        try {
+          const asText = (text) => show(head + text);
+          let r = await paddleRecognize(image, table ? 'Table Recognition:' : formula ? 'Formula Recognition:' : 'OCR:',
+            { table, onText: table ? (text) => show(head + otslToHtml(text)) : asText });
+          tokens += r.tokens;
+          body = paddleMarkdown(label, r.text);
+          // a "table" the model cannot lay out (a dense form, say) loops within a few cells: read it as plain text
+          if (table && r.looped && !App.stopRequested) {
+            show(head);
+            r = await paddleRecognize(image, 'OCR:', { onText: asText });
+            tokens += r.tokens;
+            body = paddleMarkdown('text', r.text);
+          }
+          truncated ||= r.truncated || r.looped;
+        } finally {
+          image.embeds.dispose();
+        }
+      }
+      if (!body && !grounding) continue;
+    }
+    parts.push(head + body);
+    show();
+  }
+  return { text: parts.join('\n\n'), tokens, seconds: Math.round((performance.now() - started) / 1000), truncated };
+}
+
 // ─── Documents: page rendering (PDF via pdf.js, images via canvas) ───
 function canvasBlob(canvas) {
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -1587,17 +2225,22 @@ function newCanvas(width, height) {
   return canvas;
 }
 
+// The pixel cap is the size of page LightOnOCR-3 can put through the GPU in one pass. PaddleOCR-VL sends
+// the GPU one block at a time (each resized to at most 1 M pixels), so its pages keep their full size.
+const pixelCap = () => (App.job?.engine === 'paddle' ? Infinity : maxPixels);
+
 async function openDocument(file) {
   if (App.isPdf) {
     const pdfjs = await libs.then(() => window.PDF);
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+    const doc = await task.promise;
     return {
       pageCount: doc.numPages,
-      destroy: () => doc.destroy(),
+      destroy: () => task.destroy(),   // the document itself has no destroy() in this pdf.js
       render: async (n) => {
         const page = await doc.getPage(n);
         const base = page.getViewport({ scale: 1 });
-        const scale = Math.min(App.maxSize / Math.max(base.width, base.height), Math.sqrt(maxPixels / (base.width * base.height)));
+        const scale = Math.min(App.maxSize / Math.max(base.width, base.height), Math.sqrt(pixelCap() / (base.width * base.height)));
         const vp = page.getViewport({ scale });
         const canvas = newCanvas(vp.width, vp.height);
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: { ...vp, width: canvas.width, height: canvas.height } }).promise;
@@ -1617,7 +2260,7 @@ async function openDocument(file) {
     pageCount: 1,
     destroy: () => bitmap.close(),
     render: async () => {   // drawn on every call, so a retry at a lower pixel cap gets a smaller page
-      const scale = Math.min(upscale, App.maxSize / Math.max(bitmap.width, bitmap.height), Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
+      const scale = Math.min(upscale, App.maxSize / Math.max(bitmap.width, bitmap.height), Math.sqrt(pixelCap() / (bitmap.width * bitmap.height)));
       const canvas = newCanvas(bitmap.width * scale, bitmap.height * scale);
       canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       return canvas;
