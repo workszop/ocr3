@@ -1617,6 +1617,8 @@ const PADDLE_DIR = 'paddleocr-vl-hub';   // OPFS folder, next to LightOnOCR-3's
 const PADDLE_SESSIONS = 4;
 const PADDLE_IMAGE_TOKEN = 100295;
 const PADDLE_EOS = 2;
+const PADDLE_NL = 101313;                                              // <nl>: the end of a table row
+const PADDLE_BLANK_CELLS = new Set([101308, 101310, 101311, 101312]);  // <ecel>, <xcel>, <lcel>, <ucel>: cells without text
 const PADDLE_HIDDEN = 1024;
 const PADDLE_PATCH = 14;
 const PADDLE_POS_GRID = 27;    // the vision encoder's learned position grid is 27 x 27
@@ -1636,23 +1638,32 @@ const PADDLE_KEEP_OUTER = new Set(['chart', 'display_formula', 'doc_title', 'inl
 const PADDLE_PICTURES = new Set(['image', 'header_image', 'footer_image', 'chart', 'seal']);   // boxed, not read
 // Left out of plain text, as in the PaddleOCR-VL pipeline's Markdown; "Text + layout" shows every block.
 const PADDLE_MARGINAL = new Set(['number', 'footnote', 'header', 'header_image', 'footer', 'footer_image', 'aside_text']);
-const Paddle = { seq: 0, ort: null, sessions: null, tokenizer: null, watch: null };
+const Paddle = { seq: 0, ort: null, sessions: null, tokenizer: null, watch: null, onBytes: null };
+
+// The OPFS folder the model files are kept in, or null where the browser has none. A file:// page and a
+// private window do have navigator.storage.getDirectory, but calling it is refused (SecurityError).
+async function paddleDirectory() {
+  try { return await (await navigator.storage.getDirectory()).getDirectoryHandle(PADDLE_DIR, { create: true }); }
+  catch { return null; }
+}
 
 // One model file: from OPFS when it is there in full, else downloaded into it (see downloadHubFile).
 async function paddleFile(key, onBytes) {
   const { url, bytes } = PADDLE_FILES[key];
-  if (!navigator.storage?.getDirectory) {   // no OPFS (e.g. file://): keep it in memory for this visit
+  const dir = await paddleDirectory();
+  if (!dir) {   // no OPFS: keep it in memory for this visit
     const res = await fetch(url);
     if (!res.ok) throw new Error(`a model file could not be downloaded (HTTP ${res.status})`);
-    const blob = await res.blob();
-    onBytes(key, blob.size);
-    return blob;
+    let received = 0;   // counted as it arrives, so the progress bar moves and the stall watchdog sees the download is alive
+    const counter = new TransformStream({ transform(chunk, ctrl) { received += chunk.byteLength; onBytes(key, received); ctrl.enqueue(chunk); } });
+    return new Response(res.body.pipeThrough(counter)).blob();
   }
-  const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(PADDLE_DIR, { create: true });
   const name = url.slice(url.indexOf('.co/') + 4).replaceAll('/', '__');   // carries the commit: a new pin is a new file
   const stored = await dir.getFileHandle(name).then((h) => h.getFile(), () => null);
   if (stored?.size === bytes) { onBytes(key, bytes, true); return stored; }
-  const status = await downloadHubFile(window.fetch.bind(window), dir, name, url, undefined, (_, received) => onBytes(key, received));
+  // A transfer can outlive the load that started it: "Try again" joins one that is still running (see
+  // downloadHubFile). Its progress therefore goes to whichever load is current, not to the one that began it.
+  const status = await downloadHubFile(window.fetch.bind(window), dir, name, url, undefined, (_, received) => Paddle.onBytes?.(key, received));
   if (status !== 200) throw new Error(`a model file could not be downloaded (HTTP ${status})`);
   const file = await (await dir.getFileHandle(name)).getFile();
   if (file.size !== bytes) throw new Error('a model file arrived incomplete');
@@ -1683,6 +1694,7 @@ async function loadPaddle() {
     got.set(key, bytes);
     show();
   };
+  Paddle.onBytes = onBytes;
   const release = () => opened.forEach((s) => s.release().catch(() => {}));
   const fail = (message) => {
     if (seq !== Paddle.seq || App.models.paddle.status !== 'loading') return;
@@ -1857,8 +1869,10 @@ function paddleLayoutBlocks({ rows, cols, count, queries, rel, roor, total }, wi
   const clip = ([x1, y1, x2, y2]) => [Math.max(0, x1), Math.max(0, y1), Math.min(width, x2), Math.min(height, y2)];
   const notHuge = items.filter((it) => !(it.label === 'image' && area(clip(it.box)) > limit * pageArea));
   if (items.length > 1 && notHuge.length) items = notHuge;
-  // blocks that sit inside a chart, formula or title are part of it
-  items = items.filter((a) => !items.some((b) => b !== a && PADDLE_KEEP_OUTER.has(b.label) && area(a.box) > 0 && overlap(a.box, b.box) / area(a.box) >= 0.9));
+  // blocks that sit inside a chart, formula or title are part of it. Two such blocks on one spot (a heading found
+  // as both a doc_title and a paragraph_title) would each remove the other: they are left to the overlap filter below.
+  const within = (a, b) => area(a.box) > 0 && overlap(a.box, b.box) / area(a.box) >= 0.9;
+  items = items.filter((a) => !items.some((b) => b !== a && PADDLE_KEEP_OUTER.has(b.label) && within(a, b) && !(PADDLE_KEEP_OUTER.has(a.label) && within(b, a))));
   items.sort((a, b) => a.order - b.order);
   items.forEach((it) => { it.box = clip(it.box); });
   items = items.filter((it) => it.label !== 'reference');   // the list's frame; its entries are separate blocks
@@ -2017,10 +2031,12 @@ async function paddleEncode(canvas, [x1, y1, x2, y2], maxPixels = PADDLE_MAX_PIX
 // The model can fall into repeating one token or phrase until the token limit (a dense form read as a table
 // does it within a few cells). When the last tokens are such a loop, returns how many tokens to keep: the
 // text up to the end of the first repetition. Otherwise -1. The thresholds leave real repetition alone
-// (a column of equal values, a grid of empty cells).
-function paddleLoopCut(tokens, table) {
+// (a column of equal values). Rows of empty cells repeat for real in a blank form (a sign-in sheet): with
+// maxRows given, they count as a loop only once the table has more rows than that.
+function paddleLoopCut(tokens, table, maxRows = 0) {
   const n = tokens.length;
   const [minRepeats, minSpan] = table ? [8, 240] : [6, 96];
+  let rows = -1;
   for (let unit = 1; unit <= 256; unit++) {
     const span = unit === 1 ? 64 : Math.max(minRepeats * unit, minSpan);
     if (span > n) break;
@@ -2028,6 +2044,17 @@ function paddleLoopCut(tokens, table) {
     let k = n - 1;
     while (k >= first && tokens[k] === tokens[k - unit]) k--;
     if (k >= first) continue;
+    if (maxRows) {
+      let ends = 0, blank = true;
+      for (let i = n - unit; i < n && blank; i++) {
+        if (tokens[i] === PADDLE_NL) ends++;
+        else blank = PADDLE_BLANK_CELLS.has(tokens[i]);
+      }
+      if (blank && ends) {   // the repeated part is whole rows without text
+        if (rows < 0) rows = tokens.reduce((sum, t) => sum + (t === PADDLE_NL), 0);
+        if (rows <= maxRows) continue;
+      }
+    }
     let start = n - span;   // the loop may have begun before the window that was checked
     while (start > 0 && tokens[start - 1] === tokens[start - 1 + unit]) start--;
     return start + unit;
@@ -2055,7 +2082,7 @@ async function paddleRecognize(image, task, { table = false, onText = null } = {
     if (!isImage) position++;
     else if (++seen === imageTokens) position += Math.max(image.rows, image.cols);
   });
-  const decode = () => tokenizer.decode(tokens, { skip_special_tokens: !table });
+  const decode = () => (tokens.length ? tokenizer.decode(tokens, { skip_special_tokens: !table }) : '');   // decode() refuses an empty list (a blank block ends at once)
   const tokens = [];
   let cache = Object.fromEntries(PADDLE_CACHE_NAMES.map((n) => [n, new ort.Tensor('float16', new Uint16Array(0), [1, 2, 0, 128])]));
   let truncated = true, looped = false;
@@ -2087,7 +2114,8 @@ async function paddleRecognize(image, task, { table = false, onText = null } = {
       positions = new BigInt64Array(3).fill(BigInt(position++));
       if (App.stopRequested) { truncated = false; break; }
       if (tokens.length % 8 === 0) {
-        const keep = paddleLoopCut(tokens, table);
+        // a table row takes at least one 14 px patch of the crop, which is half an image token's height
+        const keep = paddleLoopCut(tokens, table, table ? image.rows * 2 : 0);
         if (keep >= 0) { tokens.length = keep; looped = true; truncated = false; break; }
       }
       if (tokens.length % 4 === 0 && onText) onText(decode());
@@ -2123,6 +2151,9 @@ function otslToHtml(src) {
   if (!width) return '';
   grid.forEach((r) => { r.length = Math.min(r.length, width); while (r.length < width) r.push({ tag: 'ecel', text: '' }); });
   const is = (r, c, tags) => r < grid.length && c < width && tags.includes(grid[r][c].tag);
+  // A cell's text is escaped for HTML, but not the LaTeX in it: renderMarkdown hands \( \), \[ \] and $$ $$ to
+  // KaTeX as written, and "a &lt; b" or "f&#39;" is not LaTeX. (Math never reaches the page as HTML: see renderMarkdown.)
+  const cellHtml = (text) => text.split(/(\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|\$\$[\s\S]+?\$\$)/).map((part, i) => (i % 2 ? part : escapeHtml(part))).join('');
   let html = '';
   grid.forEach((row, r) => {
     html += '<tr>';
@@ -2131,7 +2162,7 @@ function otslToHtml(src) {
       let colspan = 1, rowspan = 1;
       while (is(r, c + colspan, ['lcel', 'xcel'])) colspan++;
       while (is(r + rowspan, c, ['ucel', 'xcel'])) rowspan++;
-      html += `<td${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${colspan > 1 ? ` colspan="${colspan}"` : ''}>${escapeHtml(cell.text.trim())}</td>`;
+      html += `<td${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${colspan > 1 ? ` colspan="${colspan}"` : ''}>${cellHtml(cell.text.trim())}</td>`;
     });
     html += '</tr>';
   });
@@ -2167,7 +2198,12 @@ async function readPaddle(canvas, index) {
   const grounding = App.job.mode === 'grounding';
   const { width, height } = canvas;
   let blocks = await paddleLayout(canvas);
-  if (!blocks.length) blocks = [{ label: 'text', box: [0, 0, width, height] }];   // nothing detected: read the page as one block
+  // Read the page as one block when nothing was detected, and in Text mode also when all that was detected
+  // is pictures (a photo of a note comes back as one "image"), which that mode does not read. A page that
+  // holds page furniture only (a header, a page number) stays empty there.
+  const skipped = (b) => PADDLE_PICTURES.has(b.label) || PADDLE_MARGINAL.has(b.label);
+  const pictureOnly = !grounding && blocks.every(skipped) && blocks.some((b) => !PADDLE_MARGINAL.has(b.label));
+  if (!blocks.length || pictureOnly) blocks = [{ label: 'text', box: [0, 0, width, height] }];
   const grid = (v, size) => Math.max(0, Math.min(1000, Math.round((v / size) * 1000)));
   const maxPixels = App.maxSize < 2048 ? PADDLE_FAST_PIXELS : PADDLE_MAX_PIXELS;
   const parts = [];
